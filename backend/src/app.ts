@@ -46,3 +46,4 @@ app.get("/api/health/ready", async (_req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/events", eventsRoutes);
 app.use("/api/bookings", bookingRoutes);
+export default app;

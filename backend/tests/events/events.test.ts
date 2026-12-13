@@ -1,3 +1,4 @@
+
 import {
   afterAll,
   beforeAll,
@@ -23,6 +24,7 @@ let policyId = "";
 const createdEventIds: string[] = [];
 const testPrefix = `TEST-${randomUUID().slice(0, 8)}`;
 
+// CREATE JWT TOKEN
 function createToken(userId: string, role: "ADMIN" | "CUSTOMER") {
   const secret = process.env.JWT_SECRET;
 
@@ -40,6 +42,7 @@ function createToken(userId: string, role: "ADMIN" | "CUSTOMER") {
   );
 }
 
+// VALID EVENT PAYLOAD FOR ADMIN API TESTS
 function validEventPayload() {
   return {
     eventCode: `${testPrefix}-${randomUUID().slice(0, 6)}`,
@@ -56,6 +59,41 @@ function validEventPayload() {
   };
 }
 
+// CREATE TEST EVENTS DIRECTLY IN THE DATABASE FOR SEARCH TESTS
+async function createSearchTestEvent(options?: {
+  name?: string;
+  venue?: string;
+  category?: string;
+  ticketPrice?: number;
+  startsAt?: Date;
+}) {
+  const seats = 50;
+
+  const event = await prisma.event.create({
+    data: {
+      eventCode: `SEARCH-${randomUUID().slice(0, 12)}`,
+      name: options?.name ?? "Search Test Event",
+      venue: options?.venue ?? "Mumbai Convention Centre",
+      category: options?.category ?? "CONFERENCE",
+      description: "Event created for search integration tests",
+      startsAt:
+        options?.startsAt ??
+        new Date(Date.now() + 10 * 24 * 60 * 60 * 1000),
+      ticketPrice: options?.ticketPrice ?? 500,
+      totalSeats: seats,
+      availableSeats: seats,
+      status: "PUBLISHED",
+      createdById: adminId,
+      cancellationPolicyId: policyId,
+    },
+  });
+
+  createdEventIds.push(event.id);
+
+  return event;
+}
+
+// TEST DATABASE SETUP
 beforeAll(async () => {
   const admin = await prisma.user.create({
     data: {
@@ -91,6 +129,7 @@ beforeAll(async () => {
 });
 
 describe("Event Management API", () => {
+  // TEST 1: ADMIN CAN CREATE AN EVENT
   it("should allow an admin to create an event", async () => {
     const response = await request(app)
       .post("/api/events")
@@ -110,6 +149,7 @@ describe("Event Management API", () => {
     createdEventIds.push(response.body.event.id);
   });
 
+  // TEST 2: CUSTOMER CANNOT CREATE AN EVENT
   it("should reject event creation by a customer", async () => {
     const response = await request(app)
       .post("/api/events")
@@ -120,6 +160,7 @@ describe("Event Management API", () => {
     expect(response.body.error).toBe("FORBIDDEN");
   });
 
+  // TEST 3: UNAUTHENTICATED EVENT CREATION
   it("should reject event creation without authentication", async () => {
     const response = await request(app)
       .post("/api/events")
@@ -128,6 +169,7 @@ describe("Event Management API", () => {
     expect(response.status).toBe(401);
   });
 
+  // TEST 4: DUPLICATE EVENT CODE
   it("should reject duplicate event codes", async () => {
     const payload = validEventPayload();
 
@@ -149,6 +191,7 @@ describe("Event Management API", () => {
     expect(secondResponse.body.error).toBe("EVENT_CODE_ALREADY_EXISTS");
   });
 
+  // TEST 5: INVALID SEAT QUANTITY
   it("should reject invalid seat quantities", async () => {
     const response = await request(app)
       .post("/api/events")
@@ -162,6 +205,7 @@ describe("Event Management API", () => {
     expect(response.body.error).toBe("VALIDATION_ERROR");
   });
 
+  // TEST 6: VIEW UPCOMING EVENTS
   it("should allow authenticated users to view upcoming events", async () => {
     const payload = validEventPayload();
 
@@ -187,8 +231,130 @@ describe("Event Management API", () => {
       )
     ).toBe(true);
   });
+
+  // TEST 7: SEARCH EVENTS BY NAME
+  it("should search events by name", async () => {
+    const searchName = `Searchable Summit ${randomUUID()}`;
+
+    const event = await createSearchTestEvent({
+      name: searchName,
+    });
+
+    const response = await request(app)
+      .get("/api/events/search")
+      .query({ name: searchName })
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.count).toBeGreaterThan(0);
+
+    expect(
+      response.body.events.some(
+        (item: { id: string }) => item.id === event.id
+      )
+    ).toBe(true);
+  });
+
+  // TEST 8: SEARCH EVENTS BY VENUE
+  it("should search events by venue", async () => {
+    const venue = `SearchVenue-${randomUUID()}`;
+
+    const event = await createSearchTestEvent({ venue });
+
+    const response = await request(app)
+      .get("/api/events/search")
+      .query({ venue })
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.count).toBeGreaterThan(0);
+
+    expect(
+      response.body.events.some(
+        (item: { id: string }) => item.id === event.id
+      )
+    ).toBe(true);
+  });
+
+  // TEST 9: FILTER EVENTS BY CATEGORY
+  it("should filter events by category", async () => {
+    const event = await createSearchTestEvent({
+      name: "Sports Search Event",
+      venue: "Sports Arena",
+      category: "SPORTS",
+    });
+
+    const response = await request(app)
+      .get("/api/events/search")
+      .query({ category: "SPORTS" })
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(response.status).toBe(200);
+
+    expect(
+      response.body.events.some(
+        (item: { id: string }) => item.id === event.id
+      )
+    ).toBe(true);
+  });
+
+  // TEST 10: FILTER EVENTS BY TICKET PRICE RANGE
+  it("should filter events by ticket price range", async () => {
+    const event = await createSearchTestEvent({
+      name: "Price Search Event",
+      venue: "Search Arena",
+      category: "CONFERENCE",
+      ticketPrice: 750,
+    });
+
+    const response = await request(app)
+      .get("/api/events/search")
+      .query({
+        minPrice: 700,
+        maxPrice: 800,
+      })
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(response.status).toBe(200);
+
+    expect(
+      response.body.events.some(
+        (item: { id: string }) => item.id === event.id
+      )
+    ).toBe(true);
+  });
+
+  // TEST 11: FILTER EVENTS BY DATE RANGE
+  it("should filter events by date range", async () => {
+    const event = await createSearchTestEvent({
+      name: "Date Search Event",
+      venue: "Date Search Arena",
+      category: "CONFERENCE",
+      startsAt: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000),
+    });
+
+    // The API accepts date-only YYYY-MM-DD values.
+    const eventDate = event.startsAt.toISOString().slice(0, 10);
+
+    const response = await request(app)
+      .get("/api/events/search")
+      .query({
+        startDate: eventDate,
+        endDate: eventDate,
+      })
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(response.status).toBe(200);
+
+    expect(
+      response.body.events.some(
+        (item: { id: string }) => item.id === event.id
+      )
+    ).toBe(true);
+  });
 });
 
+// TEST DATABASE CLEANUP
 afterAll(async () => {
   if (createdEventIds.length > 0) {
     await prisma.event.deleteMany({
@@ -217,160 +383,4 @@ afterAll(async () => {
   }
 
   await prisma.$disconnect();
-  it("should search events by name", async () => {
-  const searchName = `Searchable Summit ${randomUUID()}`;
-
-  const event = await prisma.event.create({
-    data: {
-      eventCode: `SEARCH-${randomUUID().slice(0, 8)}`,
-      name: searchName,
-      venue: "Mumbai Convention Centre",
-      category: "CONFERENCE",
-      startsAt: new Date(Date.now() + 10 * 86400000),
-      ticketPrice: 500,
-      totalSeats: 50,
-      availableSeats: 50,
-      createdById: adminId,
-      cancellationPolicyId: policyId,
-    },
-  });
-
-  createdEventIds.push(event.id);
-
-  const response = await request(app)
-    .get("/api/events/search")
-    .query({ name: searchName })
-    .set("Authorization", `Bearer ${customerToken}`);
-
-  expect(response.status).toBe(200);
-  expect(response.body.events.some(
-    (item: { id: string }) => item.id === event.id
-  )).toBe(true);
-});
-
-it("should search events by venue", async () => {
-  const venue = `SearchVenue-${randomUUID()}`;
-
-  const event = await prisma.event.create({
-    data: {
-      eventCode: `VENUE-${randomUUID().slice(0, 8)}`,
-      name: "Venue Search Event",
-      venue,
-      category: "CONFERENCE",
-      startsAt: new Date(Date.now() + 10 * 86400000),
-      ticketPrice: 500,
-      totalSeats: 50,
-      availableSeats: 50,
-      createdById: adminId,
-      cancellationPolicyId: policyId,
-    },
-  });
-
-  createdEventIds.push(event.id);
-
-  const response = await request(app)
-    .get("/api/events/search")
-    .query({ venue })
-    .set("Authorization", `Bearer ${customerToken}`);
-
-  expect(response.status).toBe(200);
-  expect(response.body.events.some(
-    (item: { id: string }) => item.id === event.id
-  )).toBe(true);
-});
-
-it("should filter events by category", async () => {
-  const event = await prisma.event.create({
-    data: {
-      eventCode: `CATEGORY-${randomUUID().slice(0, 8)}`,
-      name: "Sports Search Event",
-      venue: "Sports Arena",
-      category: "SPORTS",
-      startsAt: new Date(Date.now() + 10 * 86400000),
-      ticketPrice: 500,
-      totalSeats: 50,
-      availableSeats: 50,
-      createdById: adminId,
-      cancellationPolicyId: policyId,
-    },
-  });
-
-  createdEventIds.push(event.id);
-
-  const response = await request(app)
-    .get("/api/events/search")
-    .query({ category: "SPORTS" })
-    .set("Authorization", `Bearer ${customerToken}`);
-
-  expect(response.status).toBe(200);
-  expect(response.body.events.some(
-    (item: { id: string }) => item.id === event.id
-  )).toBe(true);
-});
-
-it("should filter events by ticket price range", async () => {
-  const event = await prisma.event.create({
-    data: {
-      eventCode: `PRICE-${randomUUID().slice(0, 8)}`,
-      name: "Price Search Event",
-      venue: "Search Arena",
-      category: "CONFERENCE",
-      startsAt: new Date(Date.now() + 10 * 86400000),
-      ticketPrice: 750,
-      totalSeats: 50,
-      availableSeats: 50,
-      createdById: adminId,
-      cancellationPolicyId: policyId,
-    },
-  });
-
-  createdEventIds.push(event.id);
-
-  const response = await request(app)
-    .get("/api/events/search")
-    .query({ minPrice: 700, maxPrice: 800 })
-    .set("Authorization", `Bearer ${customerToken}`);
-
-  expect(response.status).toBe(200);
-  expect(response.body.events.some(
-    (item: { id: string }) => item.id === event.id
-  )).toBe(true);
-});
-
-it("should filter events by date range", async () => {
-  const eventDate = new Date(Date.now() + 15 * 86400000);
-
-  const event = await prisma.event.create({
-    data: {
-      eventCode: `DATE-${randomUUID().slice(0, 8)}`,
-      name: "Date Search Event",
-      venue: "Date Search Arena",
-      category: "CONFERENCE",
-      startsAt: eventDate,
-      ticketPrice: 500,
-      totalSeats: 50,
-      availableSeats: 50,
-      createdById: adminId,
-      cancellationPolicyId: policyId,
-    },
-  });
-
-  createdEventIds.push(event.id);
-
-  const startDate = new Date(eventDate.getTime() - 86400000);
-  const endDate = new Date(eventDate.getTime() + 86400000);
-
-  const response = await request(app)
-    .get("/api/events/search")
-    .query({
-      dateFrom: startDate.toISOString(),
-      dateTo: endDate.toISOString(),
-    })
-    .set("Authorization", `Bearer ${customerToken}`);
-
-  expect(response.status).toBe(200);
-  expect(response.body.events.some(
-    (item: { id: string }) => item.id === event.id
-  )).toBe(true);
-});
 });

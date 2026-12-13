@@ -1,3 +1,4 @@
+
 import {
   afterAll,
   beforeAll,
@@ -15,10 +16,13 @@ import { prisma } from "../../src/config/prisma.js";
 
 let adminId = "";
 let customerId = "";
+let secondCustomerId = "";
 let policyId = "";
+let flexiblePolicyId = "";
 
 let adminToken = "";
 let customerToken = "";
+let secondCustomerToken = "";
 
 const createdEventIds: string[] = [];
 const createdBookingIds: string[] = [];
@@ -49,6 +53,7 @@ async function createTestEvent(options?: {
   seats?: number;
   price?: number;
   startsAt?: Date;
+  cancellationPolicyId?: string;
 }) {
   const seats = options?.seats ?? 10;
 
@@ -67,7 +72,8 @@ async function createTestEvent(options?: {
       availableSeats: seats,
       status: "PUBLISHED",
       createdById: adminId,
-      cancellationPolicyId: policyId,
+      cancellationPolicyId:
+        options?.cancellationPolicyId ?? policyId,
     },
   });
 
@@ -96,6 +102,15 @@ beforeAll(async () => {
     },
   });
 
+  const secondCustomer = await prisma.user.create({
+    data: {
+      name: "Booking Test Customer Two",
+      email: `${randomUUID()}@booking-customer.test`,
+      passwordHash: "test-password-hash",
+      role: "CUSTOMER",
+    },
+  });
+
   const policy = await prisma.cancellationPolicy.create({
     data: {
       name: `Booking Test Policy ${randomUUID()}`,
@@ -103,15 +118,53 @@ beforeAll(async () => {
     },
   });
 
+  const flexiblePolicy = await prisma.cancellationPolicy.create({
+    data: {
+      name: `Booking Flexible Test ${randomUUID()}`,
+      type: "FLEXIBLE",
+      refundConvenienceFee: false,
+      rules: {
+        create: [
+          {
+            minHoursBefore: 168,
+            maxHoursBefore: null,
+            refundPercentage: 90,
+            minimumFee: 0,
+          },
+          {
+            minHoursBefore: 48,
+            maxHoursBefore: 168,
+            refundPercentage: 50,
+            minimumFee: 0,
+          },
+          {
+            minHoursBefore: 0,
+            maxHoursBefore: 48,
+            refundPercentage: 25,
+            minimumFee: 0,
+          },
+        ],
+      },
+    },
+  });
+
   adminId = admin.id;
   customerId = customer.id;
+  secondCustomerId = secondCustomer.id;
+
   policyId = policy.id;
+  flexiblePolicyId = flexiblePolicy.id;
 
   adminToken = createToken(adminId, "ADMIN");
   customerToken = createToken(customerId, "CUSTOMER");
+  secondCustomerToken = createToken(
+    secondCustomerId,
+    "CUSTOMER"
+  );
 });
 
 describe("Ticket Booking API", () => {
+
   // TEST 1: SUCCESSFUL BOOKING
   it("should allow a customer to book available tickets", async () => {
     const event = await createTestEvent();
@@ -455,6 +508,183 @@ describe("Ticket Booking API", () => {
 
     expect(cancellationCount).toBe(1);
   });
+
+  // TEST 13: CONCURRENT BOOKING / PREVENT OVERSOLD SEATS
+  it("should prevent overselling when customers book the last available seat simultaneously", async () => {
+    const event = await createTestEvent({ seats: 1 });
+
+    const [firstResponse, secondResponse] = await Promise.all([
+      request(app)
+        .post("/api/bookings")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .send({
+          eventId: event.id,
+          ticketQuantity: 1,
+        }),
+
+      request(app)
+        .post("/api/bookings")
+        .set("Authorization", `Bearer ${secondCustomerToken}`)
+        .send({
+          eventId: event.id,
+          ticketQuantity: 1,
+        }),
+    ]);
+
+    const statuses = [
+      firstResponse.status,
+      secondResponse.status,
+    ].sort((a, b) => a - b);
+
+    expect(statuses).toEqual([201, 409]);
+
+    const successfulResponse =
+      firstResponse.status === 201
+        ? firstResponse
+        : secondResponse;
+
+    expect(successfulResponse.body.booking.status)
+      .toBe("CONFIRMED");
+
+    if (successfulResponse.body.booking.id) {
+      createdBookingIds.push(successfulResponse.body.booking.id);
+    }
+
+    const updatedEvent = await prisma.event.findUnique({
+      where: { id: event.id },
+    });
+
+    expect(updatedEvent?.availableSeats).toBe(0);
+
+    const bookingCount = await prisma.booking.count({
+      where: {
+        eventId: event.id,
+        status: "CONFIRMED",
+      },
+    });
+
+    expect(bookingCount).toBe(1);
+  });
+
+  // TEST 14: CONCURRENT CANCELLATION
+  it("should restore seats only once when the same booking is cancelled simultaneously", async () => {
+    const event = await createTestEvent({ seats: 10 });
+
+    const bookingResponse = await request(app)
+      .post("/api/bookings")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({
+        eventId: event.id,
+        ticketQuantity: 2,
+      });
+
+    expect(bookingResponse.status).toBe(201);
+
+    const bookingId = bookingResponse.body.booking.id;
+    createdBookingIds.push(bookingId);
+
+    const responses = await Promise.all([
+      request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set("Authorization", `Bearer ${customerToken}`),
+
+      request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set("Authorization", `Bearer ${customerToken}`),
+    ]);
+
+    const statuses = responses
+      .map((response) => response.status)
+      .sort((a, b) => a - b);
+
+    expect(statuses).toEqual([200, 409]);
+
+    const updatedEvent = await prisma.event.findUnique({
+      where: { id: event.id },
+    });
+
+    expect(updatedEvent?.availableSeats).toBe(10);
+
+    const cancellationCount = await prisma.cancellation.count({
+      where: { bookingId },
+    });
+
+    expect(cancellationCount).toBe(1);
+  });
+
+  // TEST 15: FLEXIBLE CANCELLATION REFUND CALCULATIONS
+  it("should calculate 90%, 50% and 25% flexible cancellation refunds correctly", async () => {
+    const scenarios = [
+      {
+        hoursBefore: 200,
+        expectedRefund: 720,
+        expectedFee: 80,
+        label: "90% refund",
+      },
+      {
+        hoursBefore: 72,
+        expectedRefund: 400,
+        expectedFee: 400,
+        label: "50% refund",
+      },
+      {
+        hoursBefore: 24,
+        expectedRefund: 200,
+        expectedFee: 600,
+        label: "25% refund",
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const event = await createTestEvent({
+        seats: 10,
+        price: 400,
+        startsAt: new Date(
+          Date.now() + scenario.hoursBefore * 60 * 60 * 1000
+        ),
+        cancellationPolicyId: flexiblePolicyId,
+      });
+
+      const bookingResponse = await request(app)
+        .post("/api/bookings")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .send({
+          eventId: event.id,
+          ticketQuantity: 2,
+        });
+
+      expect(bookingResponse.status).toBe(201);
+
+      const bookingId = bookingResponse.body.booking.id;
+      createdBookingIds.push(bookingId);
+
+      const cancellationResponse = await request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set("Authorization", `Bearer ${customerToken}`);
+
+      expect(cancellationResponse.status).toBe(200);
+
+      const cancellation = await prisma.cancellation.findUnique({
+        where: { bookingId },
+      });
+
+      expect(cancellation).not.toBeNull();
+
+      expect(Number(cancellation?.refundAmount))
+        .toBe(scenario.expectedRefund);
+
+      expect(Number(cancellation?.cancellationFee))
+        .toBe(scenario.expectedFee);
+
+      expect(cancellation?.appliedRuleId).toBeTruthy();
+
+      const updatedEvent = await prisma.event.findUnique({
+        where: { id: event.id },
+      });
+
+      expect(updatedEvent?.availableSeats).toBe(10);
+    }
+  });
 });
 
 // TEST DATABASE CLEANUP
@@ -489,19 +719,36 @@ afterAll(async () => {
     });
   }
 
-  if (adminId && customerId) {
+  // Delete test users.
+  if (adminId && customerId && secondCustomerId) {
     await prisma.user.deleteMany({
       where: {
         id: {
-          in: [adminId, customerId],
+          in: [adminId, customerId, secondCustomerId],
         },
       },
     });
   }
 
+  // Delete non-refundable policy.
   if (policyId) {
     await prisma.cancellationPolicy.delete({
       where: { id: policyId },
+    });
+  }
+
+  // Delete flexible policy and its rules.
+  if (flexiblePolicyId) {
+    await prisma.cancellationRule.deleteMany({
+      where: {
+        policyId: flexiblePolicyId,
+      },
+    });
+
+    await prisma.cancellationPolicy.delete({
+      where: {
+        id: flexiblePolicyId,
+      },
     });
   }
 

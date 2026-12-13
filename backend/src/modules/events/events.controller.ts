@@ -6,14 +6,17 @@ import {
   updateEventSchema,
   addSeatsSchema,
   eventIdParamsSchema,
+  searchEventsSchema,
 } from "./events.schema.js";
 
 import {
   createEvent,
   getUpcomingEvents,
+  getCancellationPolicies,
   updateEvent,
   addSeats,
   deleteEvent,
+  searchEvents,
 } from "./events.service.js";
 
 // CREATE EVENT
@@ -205,5 +208,54 @@ export async function deleteEventController(
   } catch (error) {
     console.error("Event deletion failed:", error);
     res.status(500).json({ error: "INTERNAL_SERVER_ERROR" });
+  }
+}
+// GET CANCELLATION POLICIES
+export async function getCancellationPoliciesController(
+  _req: Request,
+  res: Response
+): Promise<void> {
+  try {
+    const policies = await getCancellationPolicies();
+
+    res.status(200).json({
+      policies,
+    });
+  } catch (error) {
+    console.error("Fetching cancellation policies failed:", error);
+
+    res.status(500).json({
+      error: "INTERNAL_SERVER_ERROR",
+    });
+  }
+}
+// SEARCH EVENTS
+export async function searchEventsController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const validation = searchEventsSchema.safeParse(req.query);
+
+  if (!validation.success) {
+    res.status(400).json({
+      error: "VALIDATION_ERROR",
+      details: validation.error.issues,
+    });
+    return;
+  }
+
+  try {
+    const events = await searchEvents(validation.data);
+
+    res.status(200).json({
+      events,
+      count: events.length,
+    });
+  } catch (error) {
+    console.error("Event search failed:", error);
+
+    res.status(500).json({
+      error: "INTERNAL_SERVER_ERROR",
+    });
   }
 }

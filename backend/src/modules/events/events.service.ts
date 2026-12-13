@@ -3,7 +3,9 @@ import type {
   CreateEventInput,
   UpdateEventInput,
   AddSeatsInput,
+  SearchEventsInput
 } from "./events.schema.js";
+
 
 function isUniqueConstraintError(error: unknown): boolean {
   return (
@@ -37,6 +39,7 @@ export async function createEvent(
         venue: input.venue,
         category: input.category,
         description: input.description,
+        imageUrl: input.imageUrl,
         startsAt: input.startsAt,
         ticketPrice: input.ticketPrice,
         totalSeats: input.totalSeats,
@@ -184,6 +187,91 @@ export async function deleteEvent(eventId: string) {
   return prisma.event.findUnique({
     where: {
       id: eventId,
+    },
+  });
+}
+// GET AVAILABLE CANCELLATION POLICIES
+export async function getCancellationPolicies() {
+  return prisma.cancellationPolicy.findMany({
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      protectionFeePerTicket: true,
+      protectionCutoffHours: true,
+      protectionRefundPercentage: true,
+      refundConvenienceFee: true,
+    },
+    orderBy: {
+      name: "asc",
+    },
+  });
+}
+// SEARCH UPCOMING EVENTS
+
+export async function searchEvents(
+  filters: SearchEventsInput
+) {
+  const {
+    name,
+    venue,
+    category,
+    startDate,
+    endDate,
+    minPrice,
+    maxPrice,
+  } = filters;
+
+  return prisma.event.findMany({
+    where: {
+      status: "PUBLISHED",
+      deletedAt: null,
+
+      startsAt: {
+        gt: new Date(),
+        ...(startDate ? { gte: startDate } : {}),
+        ...(endDate ? { lte: endDate } : {}),
+      },
+
+      ...(name
+        ? {
+            name: {
+              contains: name,
+              mode: "insensitive",
+            },
+          }
+        : {}),
+
+      ...(venue
+        ? {
+            venue: {
+              contains: venue,
+              mode: "insensitive",
+            },
+          }
+        : {}),
+
+      ...(category
+        ? {
+            category: {
+              contains: category,
+              mode: "insensitive",
+            },
+          }
+        : {}),
+
+      ...(minPrice !== undefined || maxPrice !== undefined
+        ? {
+            ticketPrice: {
+              ...(minPrice !== undefined ? { gte: minPrice } : {}),
+              ...(maxPrice !== undefined ? { lte: maxPrice } : {}),
+            },
+          }
+        : {}),
+    },
+
+    orderBy: {
+      startsAt: "asc",
     },
   });
 }

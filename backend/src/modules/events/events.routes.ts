@@ -11,6 +11,8 @@ import {
   updateEventController,
   addSeatsController,
   deleteEventController,
+  getCancellationPoliciesController,
+  searchEventsController,
 } from "./events.controller.js";
 
 const eventsRoutes = Router();
@@ -21,6 +23,12 @@ eventsRoutes.post(
   authenticateToken,
   authorizeRoles("ADMIN"),
   createEventController
+);
+// Authenticated event search
+eventsRoutes.get(
+  "/search",
+  authenticateToken,
+  searchEventsController
 );
 
 // Authenticated event listing
@@ -52,6 +60,13 @@ eventsRoutes.delete(
   authenticateToken,
   authorizeRoles("ADMIN"),
   deleteEventController
+);
+// Admin-only cancellation policy listing
+eventsRoutes.get(
+  "/cancellation-policies",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  getCancellationPoliciesController
 );
 
 export default eventsRoutes;

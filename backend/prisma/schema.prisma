@@ -68,6 +68,7 @@ model Event {
   venue       String  @db.VarChar(200)
   category    String  @db.VarChar(80)
   description String? @db.Text
+  imageUrl String? @db.Text
 
   startsAt       DateTime    @db.Timestamptz(3)
   ticketPrice    Decimal     @db.Decimal(10, 2)

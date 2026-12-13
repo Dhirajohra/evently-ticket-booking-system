@@ -16,6 +16,13 @@ export const createEventSchema = z.object({
   category: z.string().trim().min(2).max(80),
 
   description: z.string().max(5000).optional(),
+  
+  imageUrl: z
+    .string()
+    .url()
+    .max(2048)
+    .nullable()
+    .optional(),
 
   startsAt: z
     .string()
@@ -59,6 +66,13 @@ export const updateEventSchema = z
     category: z.string().trim().min(2).max(80),
 
     description: z.string().max(5000),
+    imageUrl: z
+      .string()
+      .url()
+      .max(2048)
+      .nullable()
+      .optional(),
+
 
     startsAt: z
       .string()
@@ -103,3 +117,92 @@ export const eventIdParamsSchema = z
     id: z.string().uuid(),
   })
   .strict();
+// SEARCH UPCOMING EVENTS
+
+function parseDateBoundary(
+  value: unknown,
+  endOfDay: boolean
+): unknown {
+  if (value === undefined || value === "") {
+    return undefined;
+  }
+
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  // Make date-only end dates inclusive.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    if (endOfDay) {
+      date.setUTCHours(23, 59, 59, 999);
+    } else {
+      date.setUTCHours(0, 0, 0, 0);
+    }
+  }
+
+  return date;
+}
+
+const optionalSearchText = z.preprocess(
+  (value) =>
+    typeof value === "string" && value.trim() === ""
+      ? undefined
+      : value,
+  z.string().trim().min(1).max(200).optional()
+);
+
+const optionalSearchPrice = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.coerce.number().finite().min(0).optional()
+);
+
+export const searchEventsSchema = z
+  .object({
+    name: optionalSearchText,
+    venue: optionalSearchText,
+    category: optionalSearchText,
+
+    startDate: z.preprocess(
+      (value) => parseDateBoundary(value, false),
+      z.date().optional()
+    ),
+
+    endDate: z.preprocess(
+      (value) => parseDateBoundary(value, true),
+      z.date().optional()
+    ),
+
+    minPrice: optionalSearchPrice,
+    maxPrice: optionalSearchPrice,
+  })
+  .strict()
+  .refine(
+    (value) =>
+      !value.startDate ||
+      !value.endDate ||
+      value.startDate <= value.endDate,
+    {
+      message: "Start date cannot be after end date",
+      path: ["endDate"],
+    }
+  )
+  .refine(
+    (value) =>
+      value.minPrice === undefined ||
+      value.maxPrice === undefined ||
+      value.minPrice <= value.maxPrice,
+    {
+      message: "Minimum price cannot exceed maximum price",
+      path: ["maxPrice"],
+    }
+  );
+
+export type SearchEventsInput = z.infer<
+  typeof searchEventsSchema
+>;
